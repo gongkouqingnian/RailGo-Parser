@@ -276,13 +276,14 @@ STATION_DIAGRAM_CACHE = {}
 
 # 队列
 PIPE_POOL = ThreadPoolExecutor(20)
-PIPE_TRAIN_PROCESSORS = [
+TIMETABLE_PROCESSORS = [
     "getTrainRundays",
     "getTrainMain",
     "getTrainMainDowngrade",
+]
+PIPE_TRAIN_PROCESSORS = TIMETABLE_PROCESSORS + [
     "getTrainMap",
     "getStopDistanceAndDiagram",
-    "getTrainDistanceCRGT",
     "getTrainDistanceCRGT",
     "getSpeed"
 ]

@@ -3,7 +3,6 @@ flask
 pycryptodome
 datetime
 pymongo
-retry
 pypinyin
 jionlp
 tqdm

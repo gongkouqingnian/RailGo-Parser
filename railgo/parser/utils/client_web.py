@@ -1,47 +1,33 @@
-'''网络Base'''
+"""公开查询接口共用的超时和重试策略。"""
+import time
+
+import requests
 
 from railgo.config import LOGGER
-import requests
-import requests.utils
-import time
-import retry
 
-import warnings
-warnings.filterwarnings('ignore')
 
-@retry.retry(tries=5, delay=5)
-def get(url, headers={}, data={}):
-    tc = 0
-    while tc < 5:
+def _request(method, url, **kwargs):
+    # 不在调用层叠加重试。明确的客户端错误（含限流）直接交给上层处理。
+    for attempt in range(3):
         try:
-            r = requests.get(url, headers=headers,
-                             data=data, verify=False)
-            if r.status_code == 200:
-                return r
-            LOGGER.warning(f"Request Error {url}:{r.text}")
-        except Exception as e:
-            LOGGER.exception(e)
-        finally:
-            tc += 1
-        time.sleep(10)
-    raise ConnectionRefusedError("Too fast or data error")
+            response = requests.request(method, url, timeout=(10, 30), **kwargs)
+            response.raise_for_status()
+            return response
+        except requests.RequestException as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            retryable = status in {500, 502, 503, 504} or isinstance(
+                exc, (requests.Timeout, requests.ConnectionError)
+            )
+            if not retryable or attempt == 2:
+                raise ConnectionError(f"查询失败 {method} {url} {exc}") from exc
+            delay = 5 * (attempt + 1)
+            LOGGER.warning("查询失败，%s 秒后重试 %s", delay, url)
+            time.sleep(delay)
 
-@retry.retry(tries=5, delay=5)
-def post(url, headers={}, json={}, data={}):
-    def patch_header_check(header):
-        return
 
-    requests.utils.check_header_validity = patch_header_check
-    tc = 0
-    while tc < 5:
-        try:
-            r = requests.post(url, headers=headers,
-                              json=json, data=data, verify=False)
-            if r.status_code == 200:
-                return r
-            LOGGER.warning(f"Request Error {url}:{r.text}")
-        except Exception as e:
-            LOGGER.exception(e)
-        finally:
-            tc += 1
-    raise ConnectionRefusedError("Too fast or data error")
+def get(url, headers=None, data=None):
+    return _request("GET", url, headers=headers, data=data)
+
+
+def post(url, headers=None, json=None, data=None):
+    return _request("POST", url, headers=headers, json=json, data=data)

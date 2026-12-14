@@ -1,4 +1,7 @@
 __pycache__/
+.venv/
+*.egg-info/
+uv.lock
 dbgtools/
 export/
 .vscode/

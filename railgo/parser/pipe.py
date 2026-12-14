@@ -14,32 +14,33 @@ import sys
 def task(f):
     @wraps(f)
     def wraptask(*args, **kwargs):
-        PIPE_POOL.submit(f, *args, **kwargs)
+        return PIPE_POOL.submit(f, *args, **kwargs)
     return wraptask
 
 
 @task
-def train(inst, pbar):
+def train(inst, pbar, planner=False):
+    processors = TIMETABLE_PROCESSORS if planner else PIPE_TRAIN_PROCESSORS
     LOGGER.info(f"{inst.number} ({inst.code}) 车次接收")
-    for x in PIPE_TRAIN_PROCESSORS:
+    for x in processors:
         LOGGER.debug(f"{inst.number} ({inst.code})执行抓取 {x}")
         try:
-            inst = eval(x)(inst)
-        except LookupError as e:
-            LOGGER.info(f"{inst.number} ({inst.code}) 流程 {x} 错误：{sys.exc_info()[1]}")
-            return
-        except Exception as e:
-            # 防御不同步
-            LOGGER.exception(e)
-            LOGGER.critical(f"{inst.number} ({inst.code}) 车次抓取有误")
+            if x == "getTrainMainDowngrade":
+                inst = getTrainMainDowngrade(inst, include_type=not planner)
+            else:
+                inst = eval(x)(inst)
+        except Exception as exc:
+            if x == "getTrainMain":
+                LOGGER.warning("%s 主接口失败，转备用时刻 %s", inst.number, exc)
+            elif x in TIMETABLE_PROCESSORS:
+                LOGGER.warning("%s (%s) 流程 %s 错误 %s", inst.number, inst.code, x, exc)
+                return
+            else:
+                LOGGER.warning("%s 附加信息 %s 获取失败 %s", inst.number, x, exc)
         time.sleep(0.05)
 
     for x in PIPE_TRAIN_EXPORTERS:
-        try:
-            eval(x)(inst)
-        except Exception as e:
-            LOGGER.exception(e)
-            LOGGER.critical(f"{inst.number} ({inst.code}) 车次存储错误")
+        eval(x)(inst)
     pbar.update(1)
     LOGGER.info(f"{inst.number} ({inst.code}) 车次完成")
     time.sleep(0.02)
@@ -63,49 +64,48 @@ def station(inst, pbar):
             return
 
     for x in PIPE_STATION_EXPORTERS:
-        try:
-            eval(x)(inst)
-        except Exception as e:
-            LOGGER.exception(e)
-            LOGGER.critical(f"{inst.name} ({inst.telecode}) 车站存储错误")
+        eval(x)(inst)
     pbar.update(1)
-    LOGGER.info(f"{inst.number} ({inst.telecode}) 车站完成")
+    LOGGER.info(f"{inst.name} ({inst.telecode}) 车站完成")
     time.sleep(0.02)
 
 
-def init_train(batch_date):
-    with tqdm.tqdm(total=0, desc="遍历列车", unit="次",
-                   position=1, file=sys.stdout, leave=True) as pbar:
+def init_train(batch_date, planner=False):
+    items = list(getTrainList(batch_date))
+    with tqdm.tqdm(total=len(items), desc="遍历列车", unit="次", file=sys.stdout) as pbar:
         with tqdl.wrap_logging_for_tqdm(pbar, logger=LOGGER):
-            for x in getTrainList(batch_date):
-                pbar.total += 1
-                train(x, pbar)
+            tasks = [train(item, pbar, planner) for item in items]
+            for pending in tasks:
+                pending.result()
 
 
-def init_stations():
-    try:
-        pbar = tqdm.tqdm(total=0, desc="遍历车站", unit="个",
-                      position=0, file=sys.stdout, leave=True)
+def init_stations(planner=False):
+    station_bureaus.cache_clear()
+    reset_station_cache()
+    if planner:
+        # stationTogether 已写入两份基础站表并合并电报码，无需逐站请求附加信息。
+        for _ in stationTogether():
+            pass
+        return
+    with tqdm.tqdm(total=0, desc="遍历车站", unit="个", file=sys.stdout) as pbar:
         with tqdl.wrap_logging_for_tqdm(pbar, logger=LOGGER):
-            #get95572TmismList()
-            for x in stationTogether():
+            tasks = []
+            for item in stationTogether():
                 pbar.total += 1
-                station(x, pbar)
-    except Exception as e:
-        LOGGER.exception(e)
+                tasks.append(station(item, pbar))
+            for pending in tasks:
+                pending.result()
 
-def launchMainPipe():
+
+def launchMainPipe(planner=False):
     ts = time.time()
     batch_date = datetime.datetime.now(BEIJING).date()
     try:
-        init_stations()
-        init_train(batch_date)
+        init_stations(planner)
+        init_train(batch_date, planner)
+        EXPORTER._stationFinal()
+        EXPORTER.export()
+        LOGGER.info("全库导出成功，本批耗时 %.1f 秒", time.time() - ts)
     finally:
         PIPE_POOL.shutdown(wait=True)
-    LOGGER.info("=======爬取完成=======")
-    EXPORTER._stationFinal()
-    EXPORTER.export()
-    LOGGER.info("全库导出成功")
-    EXPORTER.close()
-    LOGGER.info(f"本批耗时：{time.time()-ts}s")
-    LOGGER.info("单批爬取完毕，结束本批运行")
+        EXPORTER.close()

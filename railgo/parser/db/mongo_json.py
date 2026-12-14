@@ -8,7 +8,7 @@ class MongoJsonExporter(ExporterBase):
     '''利用MongoDB存储导出数据，并导出为JSON文件'''
 
     def __init__(self, location):
-        self.client = MongoClient("127.0.0.1", 27017)
+        self.client = MongoClient("127.0.0.1", 27017, connect=False)
         self.db = self.client["railgo_parser"]
         self.train_collection = self.db['trains']
         self.station_collection = self.db['stations']
@@ -18,6 +18,10 @@ class MongoJsonExporter(ExporterBase):
         '''避免人工导出时误清理'''
         self.train_collection.delete_many({})
         self.station_collection.delete_many({})
+        # 每个停站都按电报码或别名定位，避免逐站扫描全表。
+        self.train_collection.create_index("code", unique=True)
+        self.station_collection.create_index("telecode")
+        self.station_collection.create_index("telecodeAlias")
 
     def exportTrainInfo(self, train):
         if not isinstance(train, dict):

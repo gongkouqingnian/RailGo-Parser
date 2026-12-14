@@ -10,8 +10,9 @@ from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
 import base64
 import re
-import retry
 import itertools
+from functools import lru_cache
+from threading import Lock
 
 def getKYFWList():
     '''12306车站汇总'''
@@ -48,7 +49,7 @@ def getHYFWList():
     for x in req.json()["data"]:
         i = StationModel()
         i.type = ["货"]
-        i.name = re.sub("\(*境\)*", "", x["hzzm"])
+        i.name = re.sub(r"\(*境\)*", "", x["hzzm"])
         i.telecode = x["dbm"]
         i.tmism = x["tmism"]
         i.bureau = BUREAU_SGCODE[x["ljjc"]]
@@ -58,7 +59,6 @@ def getHYFWList():
         if isinstance(x["hyzdmc"], str):
             updateStationBelongInfo(i.telecode, i.bureau, x["hyzdmc"])
 
-@retry.retry(tries=5, delay=5)
 def getDetailedFreightInfo(inst):
     if "货" not in inst.type:
         return inst
@@ -86,7 +86,6 @@ def getDetailedFreightInfo(inst):
         LOGGER.exception(e)
         return inst
 
-@retry.retry(tries=5, delay=5)
 def getLevel(inst):
     if "货" not in inst.type and "通" not in inst.type:
         return inst
@@ -131,22 +130,27 @@ def getSameCityStations(inst):
         LOGGER.exception(e)
         return inst
 
-def getKyBureauBackup(inst):
-    if inst.bureau != "":
-        return inst
-    if "客" not in inst.type:
-        return inst
+_bureau_lock = Lock()
+
+
+@lru_cache(maxsize=1)
+def station_bureaus():
+    # 返回全国表，按批次读取一次。请求层已经做过有限重试。
     try:
-        # WIP: 显然这里开销有点巨大了
-        # 但是没办法，得节约内存
-        req = post("https://www.12306.cn/index/otn/index12306/queryAllCacheSaleTime")
-        for x in req.json()["data"]:
-            if x["station_telecode"] == inst.telecode:
-                inst.bureau = BUREAU_SHORT_CODE[x["bureau_code"]]
-                return inst
-    except Exception as e:
-        LOGGER.exception(e)
-        return inst
+        rows = post("https://www.12306.cn/index/otn/index12306/queryAllCacheSaleTime").json()["data"]
+        return {row["station_telecode"]: row["bureau_code"] for row in rows}
+    except (ConnectionError, ValueError, KeyError, TypeError) as exc:
+        LOGGER.warning("无法补充车站路局 %s", exc)
+        return {}
+
+
+def getKyBureauBackup(inst):
+    if not inst.bureau and "客" in inst.type:
+        with _bureau_lock:
+            code = station_bureaus().get(inst.telecode)
+        inst.bureau = BUREAU_SHORT_CODE.get(code, "")
+    return inst
+
 
 def get95572TmismList():
     try:
@@ -199,6 +203,8 @@ def stationTogether():
             i["name"] = x.name
             i["pinyin"] = x.pinyin
             i["pinyinTriple"] = x.pinyinTriple
+            i["province"] = x.province or i["province"]
+            i["city"] = x.city or i["city"]
             i["type"].append("客")
             if "通" in i["type"]:
                 i["type"].remove("通")
@@ -226,20 +232,25 @@ def updateStationBelongInfo(station, bureau, belong):
 
 def updatePassTrain(station, train):
     s = EXPORTER.getStation(station)
+    if s is None:
+        # 新站可能先出现在列车时刻中，保留其余停站供导入端核对。
+        LOGGER.warning("%s 车站表缺少 %s", train.number, station)
+        return
     if "客" not in s["type"]:
-        s["type"].append("客")
-        if "通" in s["type"]:
-            s["type"].remove("通")
-    EXPORTER.updateStationInfo(station,{
-        "type": s["type"]
-    })
-    EXPORTER.updateStationInfo(station, {
-        "trainList": train.number
-    }, ats=True)
-    if train.number.startswith("G"):
-        EXPORTER.updateStationInfo(station, {
-            "type": "高"
-        }, ats=True)
+        types = [t for t in s["type"] if t != "通"] + ["客"]
+        EXPORTER.updateStationInfo(station, {"type": types})
+    added = {"trainList": train.number}
+    if train_is_high_speed(train):
+        added["type"] = "高"
+    EXPORTER.updateStationInfo(station, added, ats=True)
+
+
+def train_is_high_speed(train):
+    # 第二批换号前的 T、K 仍可能是普速车。
+    return train.number.startswith("G") or (
+        train.number.startswith(("T", "K")) and train._beginDay >= "20261228"
+    )
+
 
 def queryTelecodeFromName(name):
     try:

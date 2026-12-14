@@ -1,15 +1,12 @@
-from railgo.config import *
-from railgo.parser.parse import train
-from railgo.parser.pipe import *
+from railgo.config import LOGGER, resetWorks
+from railgo.parser.pipe import launchMainPipe
 
-def parseOnceMain():
-    LOGGER.info("爬取主进程: 启动")
+
+def parseOnceMain(planner=False):
+    LOGGER.info("采集主进程启动")
     resetWorks()
-    launchMainPipe(pushQueue)
+    launchMainPipe(planner=planner)
 
-def pushQueue():
-    for x in train.TrainParser.getTrainList():
-        WORKS_QUEUE.put(x)
 
 if __name__ == "__main__":
     parseOnceMain()
