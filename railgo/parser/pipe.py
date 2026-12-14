@@ -4,6 +4,7 @@ from railgo.parser.parse import *
 from railgo.parser.parse.train import *
 from railgo.parser.parse.station import *
 from functools import wraps
+from railgo.parser.collection import CollectionIssue, describe_failure, collect_batch, write_report
 import time
 import datetime
 import tqdm
@@ -19,13 +20,19 @@ def task(f):
 
 
 @task
-def train(inst, pbar, planner=False, visits=None):
+def train(inst, pbar, planner=False, visits=None, retry_stage=None):
     processors = TIMETABLE_PROCESSORS if planner else PIPE_TRAIN_PROCESSORS
+    if retry_stage == "getTrainMainDowngrade":
+        # 日历已成功，按内部代码补查时无需重复请求日历和票面号时刻。
+        processors = [retry_stage]
     LOGGER.info(f"{inst.number} ({inst.code}) 车次接收")
     for x in processors:
         LOGGER.debug(f"{inst.number} ({inst.code})执行抓取 {x}")
         try:
-            if x == "getTrainMain":
+            if x == "getTrainRundays" and retry_stage:
+                # 同号换线时，另一条已发现日期可能对应不同的日历响应。
+                inst = getTrainRundays(inst, query_date=max(inst.listed_dates))
+            elif x == "getTrainMain":
                 inst = getTrainMain(inst, visits=visits)
             elif x == "getTrainMainDowngrade":
                 inst = getTrainMainDowngrade(inst, include_type=not planner, visits=visits)
@@ -33,10 +40,13 @@ def train(inst, pbar, planner=False, visits=None):
                 inst = eval(x)(inst)
         except Exception as exc:
             if x == "getTrainMain":
+                inst.timetable = []
+                inst.primary_issue = describe_failure(exc)
                 LOGGER.warning("%s 主接口失败，转备用时刻 %s", inst.number, exc)
             elif x in TIMETABLE_PROCESSORS:
                 LOGGER.warning("%s (%s) 流程 %s 错误 %s", inst.number, inst.code, x, exc)
-                return
+                details = exc.details if isinstance(exc, CollectionIssue) else {}
+                return {"stage": x, "reason": describe_failure(exc), **details}
             else:
                 LOGGER.warning("%s 附加信息 %s 获取失败 %s", inst.number, x, exc)
         time.sleep(0.05)
@@ -77,11 +87,18 @@ def init_train(batch_date, planner=False):
     visits = StationVisits() if planner else None
     with tqdm.tqdm(total=len(items), desc="遍历列车", unit="次", file=sys.stdout) as pbar:
         with tqdl.wrap_logging_for_tqdm(pbar, logger=LOGGER):
-            tasks = [train(item, pbar, planner, visits) for item in items]
-            for pending in tasks:
-                pending.result()
-    if visits is not None:
+            if planner:
+                def submit(item, stage):
+                    return train(item, pbar, planner=True, visits=visits, retry_stage=stage)
+
+                report = collect_batch(items, submit)
+            else:
+                tasks = [train(item, pbar) for item in items]
+                for pending in tasks:
+                    pending.result()
+    if planner:
         visits.flush()
+        return report
 
 
 def init_stations(planner=False):
@@ -109,7 +126,9 @@ def launchMainPipe(planner=False):
     batch_date = datetime.datetime.now(BEIJING).date()
     try:
         init_stations(planner)
-        init_train(batch_date, planner)
+        report = init_train(batch_date, planner)
+        if planner:
+            write_report(batch_date, report)
         EXPORTER._stationFinal()
         EXPORTER.export()
         LOGGER.info("全库导出成功，本批耗时 %.1f 秒", time.time() - ts)

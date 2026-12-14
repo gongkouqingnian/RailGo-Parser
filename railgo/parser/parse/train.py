@@ -1,6 +1,7 @@
 '''客运列车核心抓取'''
 from railgo.config import *
 from railgo.parser.models.train import TrainModel
+from railgo.parser.collection import CollectionIssue
 from railgo.parser.utils.client_app import *
 from railgo.parser.utils.client_web import *
 from railgo.parser.parse.station import *
@@ -102,6 +103,7 @@ def getTrainMain(inst, *, visits=None):
     detail = data.get("trainDetail") or {}
     # 主接口按票面号查，可能返回同号的另一套时刻。后续按内部代码补查。
     if not detail or (data.get("trainNo") and data["trainNo"] != inst.code):
+        inst.primary_issue = "wrong_code" if detail else "empty_primary"
         return inst
     try:
         reconnectionFlag = False
@@ -191,6 +193,7 @@ def getTrainMain(inst, *, visits=None):
             inst.car = CAR_STYLE_NAME_MAP[inst.car]
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         # 不能把解析到一半的站序当作完整时刻表。
+        inst.primary_issue = "invalid_primary"
         LOGGER.warning("%s 主时刻不完整，转按内部代码补查 %s", inst.number, exc)
         inst.timetable = []
     return inst
@@ -252,7 +255,7 @@ def getTrainMainDowngrade(inst, *, include_type=True, visits=None):
     if len(rows) < 2:
         if len(inst.timetable) >= 2:
             return inst
-        raise LookupError(f"{inst.number} ({inst.code}) 实际无图，自动舍弃")
+        raise CollectionIssue("empty_timetable", f"{inst.number} ({inst.code}) 备用时刻不足两站")
 
     if len(inst.timetable) < 2:
         inst.timetable = list(_backup_stops(rows))
@@ -268,29 +271,29 @@ def getTrainMainDowngrade(inst, *, include_type=True, visits=None):
     return inst
 
 
-def getTrainRundays(inst):
+def getTrainRundays(inst, *, query_date=None):
     '''获取未来列车运行计划'''
     j = post("https://mobile.12306.cn/wxxcx/wechat/bigScreen/queryTrainDiagram", data={
-        "queryDate": inst._dataBeginDay,
+        "queryDate": query_date or inst._dataBeginDay,
         "trainCode": inst.number
     }).json()["data"]
 
-    if "running_list" not in j:
-        raise LookupError(f"{inst.number} ({inst.code}) 缺少开行日历")
+    if not j or not j.get("running_list"):
+        raise CollectionIssue("empty_calendar", f"{inst.number} ({inst.code}) 缺少开行日历")
 
     # 同号多码时只保留列表明确关联的日期，避免把换图两侧的时刻混用。
     # 其余车次完整保留接口日历，窗口只用于选取查询时刻表的日期。
-    inst.rundays = sorted({
-        item["date"] for item in j["running_list"]
-        if item["flag"] in ("1", 1)
-        and (not inst.shared_number or item["date"] in inst.listed_dates)
-    })
+    active = {item["date"] for item in j["running_list"] if item["flag"] in ("1", 1)}
+    inst.rundays = sorted(active & inst.listed_dates if inst.shared_number else active)
     start = inst.batch_date or datetime.datetime.now(BEIJING).date()
     first = start.strftime("%Y%m%d")
     end = (start + datetime.timedelta(days=WINDOW_DAYS)).strftime("%Y%m%d")
     inst._beginDay = next((day for day in inst.rundays if first <= day < end), None)
     if inst._beginDay is None:
-        raise LookupError(f"{inst.number} ({inst.code}) 窗口内无开行计划")
+        days = sorted(day for day in active if first <= day < end)
+        reason = "calendar_conflict" if days else "no_service"
+        raise CollectionIssue(reason, f"{inst.number} ({inst.code}) 窗口内无开行计划",
+                              query_date=query_date or inst._dataBeginDay, active_dates=days)
 
     inst.bureau = j.get("bureau_code", "")
     inst.bureauName = BUREAU_SHORT_CODE.get(inst.bureau, "未知")

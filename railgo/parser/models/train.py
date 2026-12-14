@@ -24,6 +24,7 @@ class TrainModel(object):
         self.batch_date = None
         self.listed_dates = set()
         self.shared_number = False
+        self.primary_issue = None
 
     isFuxing = False
     isReconnection = False
