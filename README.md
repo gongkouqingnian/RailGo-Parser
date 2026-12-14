@@ -43,6 +43,12 @@ uv run --extra test python -m unittest discover -s tests
 
 测试使用模拟接口、内存 MongoDB 和临时 SQLite，不需要启动数据库服务。
 
+### GitHub Actions
+
+在 Actions 中选择「RailGo 时刻表」，手动运行。默认只执行离线测试并检查临时 MongoDB 连接。勾选在线采集后，测试通过才运行规划模式。每次运行使用独立数据库，同一时间只运行一个批次。
+
+在线采集的运行摘要按北京日期列出 15 天内每天的开行车次数，按内部代码去重。若数据库损坏、车站表为空或窗口内某天没有记录，工作流会停止上传。部分缺数仍需结合每日统计核对。成功后可在本次运行的 Artifacts 下载 `railgo.sqlite`。工作流不自动更新下游快照。
+
 ### 存储
 本软件使用 MongoDB 作为中间存储，但默认导出为适用 `RailGo` 软件的 SQLite 数据格式，存储在`./export/railgo.sqlite`下。
 

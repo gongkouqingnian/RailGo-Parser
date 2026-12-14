@@ -1,0 +1,57 @@
+name: RailGo 时刻表
+
+on:
+  workflow_dispatch:
+    inputs:
+      collect:
+        description: 通过离线测试后在线采集并上传 railgo.sqlite
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: railgo-planner
+  cancel-in-progress: false
+
+jobs:
+  planner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      TZ: Asia/Shanghai
+    services:
+      mongo:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: 离线回归
+        run: |
+          uv sync --extra test
+          uv run --no-sync python -m unittest discover -s tests -v
+          uv run --no-sync python -c 'from pymongo import MongoClient; MongoClient("127.0.0.1", serverSelectionTimeoutMS=10000).admin.command("ping")'
+      - name: 采集规划数据
+        if: inputs.collect
+        run: |
+          date +%Y%m%d > "$RUNNER_TEMP/batch-date"
+          uv run --no-sync python main.py --planner > "$RUNNER_TEMP/railgo.log" 2>&1 || {
+            tail -n 40 "$RUNNER_TEMP/railgo.log"
+            exit 1
+          }
+          uv run --no-sync python .github/coverage.py export/railgo.sqlite "$(cat "$RUNNER_TEMP/batch-date")" >> "$GITHUB_STEP_SUMMARY"
+      - name: 上传原始数据库
+        if: inputs.collect
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: export/railgo.sqlite
+          archive: false
+          if-no-files-found: error
