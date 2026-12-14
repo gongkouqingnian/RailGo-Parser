@@ -1,16 +1,30 @@
 """公开查询接口共用的超时和重试策略。"""
 import time
+from threading import local
 
 import requests
 
 from railgo.config import LOGGER
 
 
+_worker = local()
+
+
+def _session():
+    # 每个工作线程独享连接池，避免在不同线程间共享可变的请求状态。
+    if not hasattr(_worker, "session"):
+        _worker.session = requests.Session()
+    return _worker.session
+
+
 def _request(method, url, **kwargs):
     # 不在调用层叠加重试。明确的客户端错误（含限流）直接交给上层处理。
     for attempt in range(3):
         try:
-            response = requests.request(method, url, timeout=(10, 30), **kwargs)
+            session = _session()
+            # 原先各次查询相互独立，只复用连接，不继承上次响应设置的 Cookie。
+            session.cookies.clear()
+            response = session.request(method, url, timeout=(10, 30), **kwargs)
             response.raise_for_status()
             return response
         except requests.RequestException as exc:

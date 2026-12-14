@@ -142,8 +142,28 @@ class CollectionTests(unittest.TestCase):
         get.assert_not_called()
         self.assertEqual(post.call_count, 2)
 
+    def test_buffered_visits_merge_aliases_and_preserve_type(self):
+        with patch("railgo.parser.db.mongo_json.MongoClient", mongomock.MongoClient):
+            db = MongoSQLiteExporter("unused")
+        self.addCleanup(db.close)
+        row = StationModel()
+        row.telecode, row.telecodeAlias, row.type = "AOH", ["ALT"], ["货", "通"]
+        db.exportStationInfo(row)
+        visits = station.StationVisits()
+        first, other = service(), service()
+        other.number = "V1"
+        with patch.object(station, "EXPORTER", db):
+            visits.record("ALT", first, {"bureau": "上局", "belong": "上海站"})
+            visits.record("ALT", first, None)
+            visits.record("AOH", other, None)
+            visits.flush()
+        result = db.getStation("AOH")
+        self.assertEqual(result["trainList"], ["T901", "V1"])
+        self.assertEqual(result["type"], ["货", "客", "高"])
+        self.assertEqual(result["bureau"], "上局")
+
     @patch.object(client_web.time, "sleep")
-    @patch.object(client_web.requests, "request")
+    @patch.object(client_web.requests.Session, "request")
     def test_retry_budget(self, request, sleep):
         request.side_effect = requests.Timeout()
         with self.assertRaises(ConnectionError):

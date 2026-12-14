@@ -216,7 +216,10 @@ def stationTogether():
 # 对接接口
 
 def updateStationBelongInfo(station, bureau, belong):
-    '''从列车时刻表更新车站所属路局及车务段'''
+    EXPORTER.updateStationInfo(station, station_affiliation(bureau, belong))
+
+
+def station_affiliation(bureau, belong):
     belong = belong.replace("车站","站")
     if belong in STATION_CWD_SPECIAL_MAP:
         belong = STATION_CWD_SPECIAL_MAP[belong]
@@ -224,13 +227,51 @@ def updateStationBelongInfo(station, bureau, belong):
         belong += "站"
         belong = belong.replace("铁路公司站", "铁路公司").replace("地铁公司站", "铁路公司").replace(
             "公司站", "铁路公司").replace("地铁站", "铁路公司").replace("铁路站", "铁路公司")
-    EXPORTER.updateStationInfo(station, {
-        "belong": belong,
-        "bureau": bureau
-    })
+    return {"belong": belong, "bureau": bureau}
 
 
-def updatePassTrain(station, train):
+class StationVisits:
+    """规划模式只在全部时刻处理完后写站表，按电报码合并同站更新。"""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._trains = {}
+        self._high_speed = set()
+        self._affiliations = {}
+
+    def record(self, station, train, affiliation):
+        with self._lock:
+            self._trains.setdefault(station, set()).add(train.number)
+            if train_is_high_speed(train):
+                self._high_speed.add(station)
+            if affiliation:
+                self._affiliations[station] = affiliation
+
+    def flush(self):
+        # 到这里环线新增的电报码别名已经写入。按别名查主站，并合并不同别名的车次。
+        for code, numbers in self._trains.items():
+            row = EXPORTER.getStation(code)
+            if row is None:
+                LOGGER.warning("车站表缺少 %s", code)
+                continue
+            types = [kind for kind in row["type"] if kind != "通"]
+            if "客" not in types:
+                types.append("客")
+            if code in self._high_speed and "高" not in types:
+                types.append("高")
+            EXPORTER.updateStationInfo(row["telecode"], {
+                **self._affiliations.get(code, {}),
+                "type": types,
+                "trainList": sorted(numbers.union(row["trainList"])),
+            })
+
+
+def updatePassTrain(station, train, visits=None, affiliation=None):
+    if visits is not None:
+        visits.record(station, train, affiliation)
+        return
+    if affiliation:
+        EXPORTER.updateStationInfo(station, affiliation)
     s = EXPORTER.getStation(station)
     if s is None:
         # 新站可能先出现在列车时刻中，保留其余停站供导入端核对。

@@ -19,14 +19,16 @@ def task(f):
 
 
 @task
-def train(inst, pbar, planner=False):
+def train(inst, pbar, planner=False, visits=None):
     processors = TIMETABLE_PROCESSORS if planner else PIPE_TRAIN_PROCESSORS
     LOGGER.info(f"{inst.number} ({inst.code}) 车次接收")
     for x in processors:
         LOGGER.debug(f"{inst.number} ({inst.code})执行抓取 {x}")
         try:
-            if x == "getTrainMainDowngrade":
-                inst = getTrainMainDowngrade(inst, include_type=not planner)
+            if x == "getTrainMain":
+                inst = getTrainMain(inst, visits=visits)
+            elif x == "getTrainMainDowngrade":
+                inst = getTrainMainDowngrade(inst, include_type=not planner, visits=visits)
             else:
                 inst = eval(x)(inst)
         except Exception as exc:
@@ -72,11 +74,14 @@ def station(inst, pbar):
 
 def init_train(batch_date, planner=False):
     items = list(getTrainList(batch_date))
+    visits = StationVisits() if planner else None
     with tqdm.tqdm(total=len(items), desc="遍历列车", unit="次", file=sys.stdout) as pbar:
         with tqdl.wrap_logging_for_tqdm(pbar, logger=LOGGER):
-            tasks = [train(item, pbar, planner) for item in items]
+            tasks = [train(item, pbar, planner, visits) for item in items]
             for pending in tasks:
                 pending.result()
+    if visits is not None:
+        visits.flush()
 
 
 def init_stations(planner=False):
@@ -98,6 +103,8 @@ def init_stations(planner=False):
 
 
 def launchMainPipe(planner=False):
+    if planner:
+        LOGGER.setLevel(logging.WARNING)
     ts = time.time()
     batch_date = datetime.datetime.now(BEIJING).date()
     try:

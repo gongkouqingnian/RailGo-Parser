@@ -88,7 +88,7 @@ def getCarBackup(inst):
     return inst
 
 
-def getTrainMain(inst):
+def getTrainMain(inst, *, visits=None):
     '''列车时刻表，担当段和车型'''
     if len(inst.rundays) == 0:
         raise LookupError
@@ -156,15 +156,11 @@ def getTrainMain(inst):
                 "runTime": int(x["runningTime"])
             })
             tctemp.add(x["stationTrainCode"])
-            try:
-                updateStationBelongInfo(
-                    fix_ky_telecode(x["stationTelecode"]), BUREAU_SHORT_CODE[x["station_corporation_code"].split("#")[0]], x["station_corporation_code"].split("#")[1])
-            except:
-                # 暂时忽略无信息的车站段
-                pass
-            updatePassTrain(
-                fix_ky_telecode(x["stationTelecode"]), inst
-            )
+            affiliation = None
+            parts = (x.get("station_corporation_code") or "").split("#")
+            if len(parts) >= 2 and parts[0] in BUREAU_SHORT_CODE:
+                affiliation = station_affiliation(BUREAU_SHORT_CODE[parts[0]], parts[1])
+            updatePassTrain(inst.timetable[-1]["stationTelecode"], inst, visits, affiliation)
         inst.spend = inst.timetable[-1]["runTime"]
         inst.numberFull = sorted(tctemp)
 
@@ -239,7 +235,7 @@ def _backup_stops(rows):
         }
 
 
-def getTrainMainDowngrade(inst, *, include_type=True):
+def getTrainMainDowngrade(inst, *, include_type=True, visits=None):
     """仅在主时刻缺失或需要查车种时访问备用接口。"""
     inst.numberKind = "" if inst.number[0].isdigit() else inst.number[0]
     if not inst.type:
@@ -263,7 +259,7 @@ def getTrainMainDowngrade(inst, *, include_type=True):
         inst.numberFull = sorted({stop["trainCode"] for stop in inst.timetable})
         inst.spend = inst.timetable[-1]["runTime"]
         for stop in inst.timetable:
-            updatePassTrain(stop["stationTelecode"], inst)
+            updatePassTrain(stop["stationTelecode"], inst, visits)
 
     if not inst.type and include_type:
         inst.type = rows[0]["train_class_name"]
