@@ -273,13 +273,22 @@ def getTrainMainDowngrade(inst, *, include_type=True, visits=None):
 
 def getTrainRundays(inst, *, query_date=None):
     '''获取未来列车运行计划'''
-    j = post("https://mobile.12306.cn/wxxcx/wechat/bigScreen/queryTrainDiagram", data={
-        "queryDate": query_date or inst._dataBeginDay,
+    query_date = query_date or inst._dataBeginDay
+    payload = post("https://mobile.12306.cn/wxxcx/wechat/bigScreen/queryTrainDiagram", data={
+        "queryDate": query_date,
         "trainCode": inst.number
-    }).json()["data"]
+    }).json()
 
+    # 接口查无数据时可能不返回 data，与有效日历中没有开行标记分开统计。
+    if not isinstance(payload, dict):
+        raise TypeError("日历响应格式错误")
+    j = payload.get("data")
+    if not j and payload.get("status") is False and "(M0025)" in (payload.get("errorMsg") or ""):
+        raise CollectionIssue("calendar_not_found", f"{inst.number} ({inst.code}) 日历未查到",
+                              query_date=query_date, source_code="M0025")
     if not j or not j.get("running_list"):
-        raise CollectionIssue("empty_calendar", f"{inst.number} ({inst.code}) 缺少开行日历")
+        raise CollectionIssue("empty_calendar", f"{inst.number} ({inst.code}) 缺少开行日历",
+                              query_date=query_date)
 
     # 同号多码时只保留列表明确关联的日期，避免把换图两侧的时刻混用。
     # 其余车次完整保留接口日历，窗口只用于选取查询时刻表的日期。
@@ -293,7 +302,7 @@ def getTrainRundays(inst, *, query_date=None):
         days = sorted(day for day in active if first <= day < end)
         reason = "calendar_conflict" if days else "no_service"
         raise CollectionIssue(reason, f"{inst.number} ({inst.code}) 窗口内无开行计划",
-                              query_date=query_date or inst._dataBeginDay, active_dates=days)
+                              query_date=query_date, active_dates=days)
 
     inst.bureau = j.get("bureau_code", "")
     inst.bureauName = BUREAU_SHORT_CODE.get(inst.bureau, "未知")

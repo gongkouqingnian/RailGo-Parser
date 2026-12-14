@@ -28,7 +28,7 @@ def collect_batch(items, submit):
             failures[item.code] = issue
 
     # 只补一次缺数据或有冲突的响应。传输层已有重试预算，不再重发限流和网络错误。
-    retryable = {"empty_calendar", "calendar_conflict", "empty_timetable",
+    retryable = {"empty_calendar", "calendar_not_found", "calendar_conflict", "empty_timetable",
                  "KeyError", "TypeError", "IndexError", "JSONDecodeError", "ValueError"}
     retries = {}
     for item in items:

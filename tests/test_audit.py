@@ -67,6 +67,20 @@ class AuditTests(unittest.TestCase):
         get.assert_not_called()
         exporter.exportTrainInfo.assert_not_called()
 
+    def test_missing_calendar_response_is_not_a_no_service_calendar(self, post, get, exporter):
+        item = service("27000K332500")
+        item.number = "K3325"
+        item._dataBeginDay = "20261228"
+        item.listed_dates = {"20261228"}
+        post.return_value = Mock(json=lambda: {"status": False, "errorMsg": "未查询到数据(M0025)"})
+        report = collect([item])
+        self.assertEqual((report["failed"], report["no_service"], post.call_count), (1, 0, 2))
+        self.assertEqual(report["cases"][item.code]["final"], {
+            "stage": "getTrainRundays", "reason": "calendar_not_found",
+            "query_date": "20261228", "source_code": "M0025",
+        })
+        exporter.exportTrainInfo.assert_not_called()
+
     def test_no_service_and_rate_limit_are_not_retried(self, post, get, exporter):
         def query(url, data):
             if data["trainCode"] == "C1001":
