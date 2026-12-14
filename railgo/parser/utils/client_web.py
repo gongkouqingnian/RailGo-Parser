@@ -1,5 +1,4 @@
 '''网络Base'''
-from regex import F
 
 from railgo.config import LOGGER
 import requests

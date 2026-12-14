@@ -29,7 +29,8 @@ class MongoJsonExporter(ExporterBase):
             return
         d.pop("_id", None)
         self.train_collection.update_one(
-            {'number': d["number"]},
+            # 调图期间同一票面号可能对应多个内部代码，与 SQLite 主键保持一致。
+            {'code': d["code"]},
             {'$set': d},
             upsert=True
         )

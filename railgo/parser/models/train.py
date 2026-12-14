@@ -1,7 +1,6 @@
 class TrainModel(object):
     '''客运列车数据结构'''
     number = ""
-    numberFull = []
     numberKind = ""
     code = ""
     type = ""
@@ -13,11 +12,18 @@ class TrainModel(object):
     carOwner = ""
     car = ""
 
-    diagram = []
-    timetable = []
     spend = 0
-    rundays = []
-    route = []
+
+    def __init__(self):
+        # 备用时刻表会直接 append，不能让不同车次共用类级列表。
+        self.numberFull = []
+        self.diagram = []
+        self.timetable = []
+        self.rundays = []
+        self.route = []
+        self.batch_date = None
+        self.listed_dates = set()
+        self.shared_number = False
 
     isFuxing = False
     isReconnection = False

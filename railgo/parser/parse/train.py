@@ -9,26 +9,43 @@ import datetime
 import time
 
 
-def getTrainList():
-    '''获取全部车次列表 生成器'''
-    _cachedTrainIDs = []
-    for x in range(7):
+WINDOW_DAYS = 15
+BEIJING = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def getTrainList(batch_date=None):
+    """按北京时间固定一次窗口，避免跨午夜后跳过一天。"""
+    batch_date = batch_date or datetime.datetime.now(BEIJING).date()
+    trains = {}
+    numbers = {}
+    for offset in range(WINDOW_DAYS):
+        day = (batch_date + datetime.timedelta(days=offset)).strftime("%Y%m%d")
         for key in TRAIN_KIND_KEYWORDS:
             req = get(
-                f"https://mobile.12306.cn/weixin/wxcore/queryTrain?ticket_no={key}&depart_date={(datetime.datetime.now() + datetime.timedelta(days=x)).strftime('%Y%m%d')}")
-            jr = req.json()
-            for car in jr["data"]:
-                if car["train_code"] in _cachedTrainIDs:
-                    continue
-                _cachedTrainIDs.append(car["train_code"])
-                inst = TrainModel()
-                inst.number = car["ticket_no"]
-                inst.code = car["train_code"]
-                inst._dataBeginDay = (datetime.datetime.now(
-                ) + datetime.timedelta(days=x)).strftime('%Y%m%d')
-                yield inst
+                f"https://mobile.12306.cn/weixin/wxcore/queryTrain?ticket_no={key}&depart_date={day}")
+            data = req.json()
+            if data.get("status") is False:
+                raise RuntimeError(f"车次列表查询失败 {day} {key}")
+            for car in data["data"]:
+                code = car["train_code"]
+                if code not in trains:
+                    inst = TrainModel()
+                    inst.code = code
+                    inst.number = car["ticket_no"]
+                    inst.batch_date = batch_date
+                    inst._dataBeginDay = day
+                    trains[code] = inst
+                    numbers[inst.number] = numbers.get(inst.number, 0) + 1
+                trains[code].listed_dates.add(day)
             time.sleep(0.5)
         time.sleep(1)
+
+    # 日历接口按票面号查询。先识别跨日期的同号不同码，再交给后续步骤。
+    if not trains:
+        raise RuntimeError("整个日期窗口的车次列表为空")
+    for inst in trains.values():
+        inst.shared_number = numbers[inst.number] > 1
+        yield inst
 
 
 def getTrainMap(inst):
@@ -273,24 +290,25 @@ def getTrainRundays(inst):
         "trainCode": inst.number
     }).json()["data"]
 
-    rundays = []
-    inst.rundays = []
     if "running_list" not in j:
-        # 不存在车次
-        raise LookupError(f"{inst.number} ({inst.code}) 开行日查询回报删图，自动舍弃")
-    for x in j["running_list"]:
-        if x["flag"] == "1":
-            rundays.append(x["date"])
+        raise LookupError(f"{inst.number} ({inst.code}) 缺少开行日历")
 
-    inst.rundays = rundays
-    inst._beginDay = list(filter(lambda date: datetime.datetime.strptime(date, '%Y%m%d') >=
-                                 datetime.datetime.now(), inst.rundays))[0]
-    if (datetime.datetime.strptime(inst._beginDay, "%Y%m%d") - datetime.datetime.now()).days < 14:
-        inst.bureau = j["bureau_code"]
-        inst.bureauName = BUREAU_SHORT_CODE.get(inst.bureau, "未知")
-    else:
-        raise LookupError(f"{inst.number} ({inst.code}) 开行日查询回报14日内无计划，自动舍弃")
+    # 同号多码时只保留列表明确关联的日期，避免把换图两侧的时刻混用。
+    # 其余车次完整保留接口日历，窗口只用于选取查询时刻表的日期。
+    inst.rundays = sorted({
+        item["date"] for item in j["running_list"]
+        if item["flag"] in ("1", 1)
+        and (not inst.shared_number or item["date"] in inst.listed_dates)
+    })
+    start = inst.batch_date or datetime.datetime.now(BEIJING).date()
+    first = start.strftime("%Y%m%d")
+    end = (start + datetime.timedelta(days=WINDOW_DAYS)).strftime("%Y%m%d")
+    inst._beginDay = next((day for day in inst.rundays if first <= day < end), None)
+    if inst._beginDay is None:
+        raise LookupError(f"{inst.number} ({inst.code}) 窗口内无开行计划")
 
+    inst.bureau = j.get("bureau_code", "")
+    inst.bureauName = BUREAU_SHORT_CODE.get(inst.bureau, "未知")
     return inst
 
 

@@ -32,6 +32,9 @@ dependencies = [
     "tqdm_logging_wrapper"
 ]
 
+[project.optional-dependencies]
+test = ["mongomock"]
+
 [project.urls]
 Homepage = "https://github.com/AZ-Studio-2023/RailGo-Parser"
 Repository = "https://github.com/AZ-Studio-2023/RailGo-Parser"

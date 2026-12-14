@@ -5,7 +5,7 @@ from railgo.parser.parse.train import *
 from railgo.parser.parse.station import *
 from functools import wraps
 import time
-import copy
+import datetime
 import tqdm
 import tqdm_logging_wrapper as tqdl
 import sys
@@ -73,16 +73,13 @@ def station(inst, pbar):
     time.sleep(0.02)
 
 
-def init_train():
-    try:
-        pbar = tqdm.tqdm(total=0, desc="遍历列车", unit="次",
-                      position=1, file=sys.stdout, leave=True)
+def init_train(batch_date):
+    with tqdm.tqdm(total=0, desc="遍历列车", unit="次",
+                   position=1, file=sys.stdout, leave=True) as pbar:
         with tqdl.wrap_logging_for_tqdm(pbar, logger=LOGGER):
-            for x in getTrainList():
+            for x in getTrainList(batch_date):
                 pbar.total += 1
                 train(x, pbar)
-    except Exception as e:
-        LOGGER.exception(e)
 
 
 def init_stations():
@@ -99,9 +96,12 @@ def init_stations():
 
 def launchMainPipe():
     ts = time.time()
-    init_stations()
-    init_train()
-    PIPE_POOL.shutdown(wait=True)
+    batch_date = datetime.datetime.now(BEIJING).date()
+    try:
+        init_stations()
+        init_train(batch_date)
+    finally:
+        PIPE_POOL.shutdown(wait=True)
     LOGGER.info("=======爬取完成=======")
     EXPORTER._stationFinal()
     EXPORTER.export()
