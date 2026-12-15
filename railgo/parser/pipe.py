@@ -2,6 +2,7 @@
 from railgo.config import *
 from railgo.parser.parse import *
 from railgo.parser.parse.train import *
+from railgo.parser.parse.conflicts import recover_conflict
 from railgo.parser.parse.station import *
 from functools import wraps
 from railgo.parser.collection import CollectionIssue, describe_failure, collect_batch, write_report
@@ -31,7 +32,13 @@ def train(inst, pbar, planner=False, visits=None, retry_stage=None):
         try:
             if x == "getTrainRundays" and retry_stage:
                 # 同号换线时，另一条已发现日期可能对应不同的日历响应。
-                inst = getTrainRundays(inst, query_date=max(inst.listed_dates))
+                try:
+                    inst = getTrainRundays(inst, query_date=max(inst.listed_dates))
+                except CollectionIssue as issue:
+                    if planner and issue.reason == "calendar_conflict" and recover_conflict(inst, visits, issue):
+                        # 补采已解析核验通过的主时刻，不能再经过普通主备查询。
+                        break
+                    raise
             elif x == "getTrainMain":
                 inst = getTrainMain(inst, visits=visits)
             elif x == "getTrainMainDowngrade":

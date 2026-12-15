@@ -89,22 +89,31 @@ def getCarBackup(inst):
     return inst
 
 
-def getTrainMain(inst, *, visits=None):
-    '''列车时刻表，担当段和车型'''
-    if len(inst.rundays) == 0:
-        raise LookupError
+def fetch_primary(number, day):
+    payload = post(
+        "https://mobile.12306.cn/wxxcx/wechat/main/travelServiceQrcodeTrainInfo",
+        data={"trainCode": number, "startDay": day},
+    ).json()
+    if payload.get("status") is False:
+        return {}
+    return payload["data"]
 
-    req = post(
-        "https://mobile.12306.cn/wxxcx/wechat/main/travelServiceQrcodeTrainInfo", data={
-            "trainCode": inst.number,
-            "startDay": inst._beginDay
-        })
-    data = req.json()["data"]
+
+def getTrainMain(inst, *, visits=None):
+    """列车时刻表，担当段和车型。"""
+    if not inst.rundays:
+        raise LookupError
+    data = fetch_primary(inst.number, inst._beginDay)
     detail = data.get("trainDetail") or {}
     # 主接口按票面号查，可能返回同号的另一套时刻。后续按内部代码补查。
     if not detail or (data.get("trainNo") and data["trainNo"] != inst.code):
         inst.primary_issue = "wrong_code" if detail else "empty_primary"
         return inst
+    return apply_primary(inst, detail, visits)
+
+
+def apply_primary(inst, detail, visits):
+    """普通采集和冲突补采共用同一套时刻解析，不重复请求已核对的日期。"""
     try:
         reconnectionFlag = False
         origin = detail["stopTime"][0]
@@ -142,11 +151,6 @@ def getTrainMain(inst, *, visits=None):
         inst.timetable = []
         tctemp = set()
         for x in detail["stopTime"]:
-            if " " in x["stationName"]:
-                # 合并车站
-                kyLooplineStationMerge(fix_ky_telecode(
-                    x["stationTelecode"]), x["stationName"].replace(" ", ""))
-
             inst.timetable.append({
                 "trainCode": x["stationTrainCode"],
                 "day": int(x["dayDifference"]),
@@ -158,11 +162,6 @@ def getTrainMain(inst, *, visits=None):
                 "runTime": int(x["runningTime"])
             })
             tctemp.add(x["stationTrainCode"])
-            affiliation = None
-            parts = (x.get("station_corporation_code") or "").split("#")
-            if len(parts) >= 2 and parts[0] in BUREAU_SHORT_CODE:
-                affiliation = station_affiliation(BUREAU_SHORT_CODE[parts[0]], parts[1])
-            updatePassTrain(inst.timetable[-1]["stationTelecode"], inst, visits, affiliation)
         inst.spend = inst.timetable[-1]["runTime"]
         inst.numberFull = sorted(tctemp)
 
@@ -196,6 +195,17 @@ def getTrainMain(inst, *, visits=None):
         inst.primary_issue = "invalid_primary"
         LOGGER.warning("%s 主时刻不完整，转按内部代码补查 %s", inst.number, exc)
         inst.timetable = []
+        return inst
+
+    # 完整解析后再更新站表，避免部分时刻被拒绝后仍残留途经车次。
+    for x, stop in zip(detail["stopTime"], inst.timetable):
+        if " " in x["stationName"]:
+            kyLooplineStationMerge(stop["stationTelecode"], stop["station"])
+        affiliation = None
+        parts = (x.get("station_corporation_code") or "").split("#")
+        if len(parts) >= 2 and parts[0] in BUREAU_SHORT_CODE:
+            affiliation = station_affiliation(BUREAU_SHORT_CODE[parts[0]], parts[1])
+        updatePassTrain(stop["stationTelecode"], inst, visits, affiliation)
     return inst
 
 
@@ -238,13 +248,17 @@ def _backup_stops(rows):
         }
 
 
-def getTrainMainDowngrade(inst, *, include_type=True, visits=None):
-    """仅在主时刻缺失或需要查车种时访问备用接口。"""
+def assign_train_type(inst):
     inst.numberKind = "" if inst.number[0].isdigit() else inst.number[0]
     if not inst.type:
         inst.type = {"D": "动车", "C": "动车", "S": "市域"}.get(inst.numberKind, "")
         if train_is_high_speed(inst):
             inst.type = "高速"
+
+
+def getTrainMainDowngrade(inst, *, include_type=True, visits=None):
+    """仅在主时刻缺失或需要查车种时访问备用接口。"""
+    assign_train_type(inst)
     if len(inst.timetable) >= 2 and (inst.type or not include_type):
         return inst
 
@@ -377,6 +391,13 @@ def getStopDistanceAndDiagram(inst):
     return inst
 
 
+def fetch_crgt(number, day):
+    return post("https://tripapi.ccrgt.com/crgt/trip-server-app/wx/train/getTrainInfoNode", json={
+        "params": {"trainNumber": number, "date": datetime.datetime.strptime(day, "%Y%m%d").date().isoformat()},
+        "isSign": 0, "token": "", "cguid": "", "sign": "",
+    }).json()
+
+
 def getTrainDistanceCRGT(inst):
     '''国铁吉讯：获取列车运行里程'''
     for x in inst.timetable[1:]:
@@ -386,14 +407,7 @@ def getTrainDistanceCRGT(inst):
         return inst
 
     try:
-        r = post("https://tripapi.ccrgt.com/crgt/trip-server-app/wx/train/getTrainInfoNode", json={
-            "params": {"trainNumber": inst.number, "date": datetime.datetime.strptime(inst._beginDay, "%Y%m%d").strftime("%Y-%m-%d")},
-            "isSign": 0,
-            "token": "",
-            "cguid": "",
-            "sign": ""
-        })
-        d = r.json()
+        d = fetch_crgt(inst.number, inst._beginDay)
         ds = d["data"]["trainScheduleList"]
         if d["code"] != 0:
             return inst

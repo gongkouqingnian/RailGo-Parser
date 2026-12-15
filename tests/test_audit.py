@@ -27,6 +27,26 @@ def calendar(day, flag=1):
     return response({"running_list": [{"date": day, "flag": flag}]})
 
 
+def primary(day, code="old", arrival="1000"):
+    first = dict(stationTrainCode="C1001", dayDifference="0", stationName="长春",
+                 stationTelecode="CCT", arriveTime="0800", startTime="0800", stopover_time="0",
+                 runningTime="0", jiaolu_train_style="CRH5A", jiaolu_corporation_code="长春客运段")
+    last = dict(first, stationName="延吉西", stationTelecode="YXL", arriveTime=arrival,
+                startTime=arrival, runningTime="120")
+    return response({"trainNo": code, "startTrainCode": "C1001", "startTrainDate": day,
+                     "trainDetail": {"stopTime": [first, last]}})
+
+
+def crgt(day, arrival="10:00", destination="延吉西"):
+    departure = datetime.datetime.strptime(day + "0800", "%Y%m%d%H%M").replace(tzinfo=train.BEIJING)
+    data = {"trainInfo": {"trainNumber": "C1001", "startTimeStamp": int(departure.timestamp())},
+            "trainScheduleList": [
+                dict(name="长春", arriveTime="08:00", startTime="08:00", addDay=0),
+                dict(name=destination, arriveTime=arrival, startTime=arrival, addDay=0),
+            ]}
+    return Mock(json=lambda: {"code": 0, "data": data})
+
+
 def collect(items):
     def submit(item, stage):
         return pipe.train(item, Mock(), planner=True, visits=train.StationVisits(), retry_stage=stage)
@@ -57,15 +77,72 @@ class AuditTests(unittest.TestCase):
     def test_conflicting_calendar_uses_another_listed_date_once(self, post, get, exporter):
         item = service("old")
         item.shared_number = True
-        post.side_effect = [calendar("20261228"), calendar("20261228")]
+        post.side_effect = [calendar("20261228"), calendar("20261228"),
+                            primary("20261226", code="new"), primary("20261228")]
         report = collect([item])
         self.assertEqual(report["reasons"], {"calendar_conflict": 1})
-        self.assertEqual([c.kwargs["data"]["queryDate"] for c in post.call_args_list],
+        self.assertEqual([c.kwargs["data"]["queryDate"] for c in post.call_args_list[:2]],
                          ["20261226", "20261227"])
+        self.assertEqual(post.call_count, 4)
+        self.assertEqual(report["cases"]["old"]["calendar_review"]["dates"],
+                         {"20261226": "wrong_train", "20261227": "wrong_date"})
         self.assertEqual(report["failed"], 1)
         self.assertEqual(report["cases"]["old"]["final"]["active_dates"], ["20261228"])
         get.assert_not_called()
         exporter.exportTrainInfo.assert_not_called()
+
+    def test_recover_only_verified_dates_and_reuse_primary(self, post, get, exporter):
+        item = service("old")
+        item.shared_number = True
+        post.side_effect = [calendar("20261228"), calendar("20261228"), response({}),
+                            primary("20261227"), crgt("20261227")]
+        report = collect([item])
+        self.assertEqual((report["recovered"], report["exported"], report["failed"]), (1, 1, 0))
+        self.assertEqual(report["cases"]["old"]["calendar_review"]["dates"],
+                         {"20261226": "empty_primary", "20261227": "verified"})
+        self.assertEqual((item.rundays, item._beginDay, item.spend), (["20261227"], "20261227", 120))
+        self.assertEqual(post.call_count, 5)
+        get.assert_not_called()
+        exporter.exportTrainInfo.assert_called_once_with(item)
+
+    def test_reject_wrong_departure_and_different_stations(self, post, get, exporter):
+        item = service("old")
+        item.shared_number = True
+        post.side_effect = [calendar("20261228"), calendar("20261228"),
+                            primary("20261226"), crgt("20261227"),
+                            primary("20261227"), crgt("20261227", destination="延吉")]
+        report = collect([item])
+        self.assertEqual(report["cases"]["old"]["calendar_review"]["dates"],
+                         {"20261226": "crgt_wrong_departure", "20261227": "different_stops"})
+        self.assertEqual(report["reasons"], {"calendar_conflict": 1})
+        exporter.exportTrainInfo.assert_not_called()
+        get.assert_not_called()
+
+    def test_rate_limit_stops_further_checks_for_this_code(self, post, get, exporter):
+        item = service("old")
+        item.shared_number = True
+        limited = requests.Response()
+        limited.status_code = 429
+        error = ConnectionError("redacted")
+        error.__cause__ = requests.HTTPError(response=limited)
+        post.side_effect = [calendar("20261228"), calendar("20261228"), primary("20261226"), error]
+        report = collect([item])
+        self.assertEqual(report["cases"]["old"]["calendar_review"]["dates"],
+                         {"20261226": "http_429", "20261227": "skipped_after_limit"})
+        self.assertEqual(post.call_count, 4)
+        exporter.exportTrainInfo.assert_not_called()
+
+    def test_one_code_cannot_export_two_different_schedules(self, post, get, exporter):
+        item = service("old")
+        item.shared_number = True
+        post.side_effect = [calendar("20261228"), calendar("20261228"),
+                            primary("20261226"), crgt("20261226"),
+                            primary("20261227", arrival="1005"), crgt("20261227", arrival="10:05")]
+        report = collect([item])
+        self.assertEqual(item.rundays, ["20261226"])
+        self.assertEqual(report["cases"]["old"]["calendar_review"]["dates"]["20261227"],
+                         "different_schedule")
+        self.assertEqual(item.timetable[-1]["arrive"], "10:00")
 
     def test_missing_calendar_response_is_not_a_no_service_calendar(self, post, get, exporter):
         item = service("27000K332500")

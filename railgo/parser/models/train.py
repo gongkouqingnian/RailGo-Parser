@@ -25,6 +25,7 @@ class TrainModel(object):
         self.listed_dates = set()
         self.shared_number = False
         self.primary_issue = None
+        self.calendar_review = None
 
     isFuxing = False
     isReconnection = False

@@ -57,6 +57,8 @@ def collect_batch(items, submit):
             "final": remaining.get(code),
             "primary_issue": item.primary_issue,
         }
+        if item.calendar_review is not None:
+            cases[code]["calendar_review"] = item.calendar_review
     reasons = Counter(issue["reason"] for issue in remaining.values())
     return {
         "discovered": len(items),
